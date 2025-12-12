@@ -8,8 +8,10 @@ const state = {
 
     // View Control
     viewAzimuth: 45, // Degrees, initial rotation
+    zoom: 1.0,
     isDragging: false,
-    lastMouseX: 0
+    lastMouseX: 0,
+    lastPinchDist: null
 };
 
 const canvas = document.getElementById('solarCanvas');
@@ -177,7 +179,7 @@ function formatAzimuth(az) {
 
 // --- 3D Visualization Logic ---
 function project(x, y, z, width, height) {
-    const scale = Math.min(width, height) * 0.35;
+    const scale = Math.min(width, height) * 0.35 * state.zoom;
     const viewTilt = 20 * D2R;
     const viewRot = state.viewAzimuth * D2R;
 
@@ -187,17 +189,29 @@ function project(x, y, z, width, height) {
 
     // 2. Project to 2D 
     // FIX: Subtract rx to align East/West with South-facing perspective
+    // Detect mobile for offset adjustment
+    const isPortrait = height > width;
+    const yOffset = isPortrait ? height * 0.2 : height * 0.1; // Push down more on portrait/mobile
+
     const screenX = width / 2 - rx * scale;
-    const screenY = height / 2 + (height * 0.1) - (y * scale) + (rz * scale * Math.sin(viewTilt));
+    const screenY = height / 2 + yOffset - (y * scale) + (rz * scale * Math.sin(viewTilt));
 
     return { x: screenX, y: screenY };
 }
 
 function drawScene() {
-    canvas.width = canvas.parentElement.clientWidth;
-    canvas.height = canvas.parentElement.clientHeight;
-    const w = canvas.width;
-    const h = canvas.height;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.parentElement.getBoundingClientRect();
+
+    // Set actual size in memory (scaled to account for extra pixel density)
+    canvas.width = rect.width * dpr;
+    canvas.height = rect.height * dpr;
+
+    // Scale all drawing operations by the dpr, so you don't have to worry about the difference.
+    ctx.scale(dpr, dpr);
+
+    const w = rect.width;
+    const h = rect.height;
 
     ctx.clearRect(0, 0, w, h);
 
@@ -227,7 +241,9 @@ function drawScene() {
         { label: 'E', x: 1.1, z: 0, color: '#94a3b8' },
         { label: 'W', x: -1.1, z: 0, color: '#94a3b8' }
     ];
-    ctx.font = "bold 14px monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    // Increased font size for directions
+    const dirFontSize = w < 768 ? 16 : 24;
+    ctx.font = `bold ${dirFontSize}px monospace`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     dirs.forEach(d => {
         const pos = project(d.x, 0, d.z, w, h);
         ctx.fillStyle = d.color; ctx.fillText(d.label, pos.x, pos.y);
@@ -679,15 +695,41 @@ window.addEventListener('mouseup', endDrag);
 canvas.addEventListener('touchstart', e => {
     if (e.touches.length === 1) {
         startDrag(e.touches[0].clientX);
+    } else if (e.touches.length === 2) {
+        // Pinch start
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        state.lastPinchDist = Math.sqrt(dx * dx + dy * dy);
     }
 }, { passive: false });
 
 window.addEventListener('touchmove', e => {
-    if (state.isDragging) {
+    if (e.touches.length === 1 && state.isDragging) {
         moveDrag(e.touches[0].clientX);
+    } else if (e.touches.length === 2 && state.lastPinchDist) {
+        // Pinch move
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        const delta = dist - state.lastPinchDist;
+        state.zoom += delta * 0.005; // Zoom sensitivity
+
+        // Clamp zoom
+        state.zoom = Math.max(0.5, Math.min(3.0, state.zoom));
+
+        state.lastPinchDist = dist;
+        drawScene();
+
+        e.preventDefault(); // Prevent page scale
     }
 }, { passive: false });
 
-window.addEventListener('touchend', endDrag);
+window.addEventListener('touchend', e => {
+    endDrag();
+    if (e.touches.length < 2) {
+        state.lastPinchDist = null;
+    }
+});
 
 drawScene();
